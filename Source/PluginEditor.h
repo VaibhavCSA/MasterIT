@@ -3,7 +3,7 @@
 #include "ui/Panels.h"
 #include "ui/Views.h"
 
-// The whole 1280 x 820 design, drawn at 1:1 and scaled by the editor.
+// The whole 1280 x 780 design, drawn at 1:1 and scaled by the editor.
 class MainView : public juce::Component, public juce::FileDragAndDropTarget, private juce::Timer
 {
 public:
@@ -13,7 +13,7 @@ public:
     void resized() override;
     bool isInterestedInFileDrag (const juce::StringArray&) override { return true; }
     void filesDropped (const juce::StringArray&, int, int) override;
-    static constexpr int W = 1280, H = 820;
+    static constexpr int W = 1280, faceY = 514, H = faceY + 253 + 13;   // 780: faceplate height = ModulePanel::preferredHeight()
     void setTab (int t);
     RefStrip& refStrip() { return refs; }
 private:

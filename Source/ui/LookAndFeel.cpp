@@ -33,13 +33,14 @@ void MasterItLookAndFeel::drawRotarySlider (Graphics& g, int x, int y, int w, in
 {
     const float size = (float) jmin (w, h);
     const auto c = Rectangle<float> ((float) x, (float) y, (float) w, (float) h).getCentre();
-    const float rArc = size * 0.40f, rCap = size * 0.283f;
+    const float rArc = size * 0.42f, rCap = size * 0.315f;   // chunkier cap
     const float angle = start + pos * (end - start);
     const bool bipolar = (bool) s.getProperties().getWithDefault ("bipolar", false);
     const bool fromEnd = (bool) s.getProperties().getWithDefault ("fromEnd", false);
     const float from = bipolar ? (start + end) * 0.5f : fromEnd ? end : start;
     const Colour accent = s.findColour (Slider::rotarySliderFillColourId);
-    const float stroke = jmax (2.5f, size * 0.066f);
+    const bool isMain = (bool) s.getProperties().getWithDefault ("main", false);
+    const float stroke = jmax (2.5f, size * (isMain ? 0.07f : 0.062f));
 
     g.setColour (Colour (0xff2d323b));
     g.strokePath (arcPath (c, rArc, start, end), PathStrokeType (stroke, PathStrokeType::curved, PathStrokeType::rounded));
@@ -48,18 +49,51 @@ void MasterItLookAndFeel::drawRotarySlider (Graphics& g, int x, int y, int w, in
         g.setColour (s.isEnabled() ? accent : Theme::muted);
         g.strokePath (arcPath (c, rArc, jmin (from, angle), jmax (from, angle)), PathStrokeType (stroke, PathStrokeType::curved, PathStrokeType::rounded));
     }
-    // cap: brushed graphite
-    ColourGradient grad (Colour (0xff4a505b), c.x - rCap * 0.3f, c.y - rCap * 0.55f, Colour (0xff1b1e23), c.x + rCap * 0.6f, c.y + rCap, true);
-    g.setGradientFill (grad);
-    g.fillEllipse (c.x - rCap, c.y - rCap, rCap * 2, rCap * 2);
-    g.setColour (Theme::meterBg);
-    g.drawEllipse (c.x - rCap, c.y - rCap, rCap * 2, rCap * 2, 1.5f);
-    g.setColour (Colour (0xff3b414b));
-    g.drawEllipse (c.x - rCap * 0.76f, c.y - rCap * 0.76f, rCap * 1.52f, rCap * 1.52f, 1.0f);
-    // pointer
-    const auto p1 = c.getPointOnCircumference (rCap * 0.35f, angle), p2 = c.getPointOnCircumference (rCap * 0.88f, angle);
+    // ---- chunky knurled cap ------------------------------------------------
+    const auto capBox = [&c] (float r) { return Rectangle<float> (c.x - r, c.y - r, r * 2, r * 2); };
+    g.setColour (Colours::black.withAlpha (0.55f));                                     // drop shadow
+    g.fillEllipse (capBox (rCap + 1.5f).translated (0, size * 0.035f));
+    ColourGradient skirt (Colour (0xff3c424c), c.x, c.y - rCap, Colour (0xff15171b), c.x, c.y + rCap, false);
+    g.setGradientFill (skirt);                                                          // knurled skirt
+    g.fillEllipse (capBox (rCap));
+    const int grooves = isMain ? 36 : 28;
+    const float gIn = rCap * 0.80f, gOut = rCap * 0.985f;
+    Path dark, lite;
+    for (int i = 0; i < grooves; ++i)
+    {   // grooves rotate with the knob, like a real knurled edge
+        const float a = angle + MathConstants<float>::twoPi * (float) i / (float) grooves;
+        const float b = a + MathConstants<float>::pi / (float) grooves;
+        dark.startNewSubPath (c.getPointOnCircumference (gIn, a)); dark.lineTo (c.getPointOnCircumference (gOut, a));
+        lite.startNewSubPath (c.getPointOnCircumference (gIn, b)); lite.lineTo (c.getPointOnCircumference (gOut, b));
+    }
+    g.setColour (Colour (0xff0b0c0e).withAlpha (0.9f));
+    g.strokePath (dark, PathStrokeType (jmax (1.2f, size * 0.022f)));
+    g.setColour (Colour (0xff6a717d).withAlpha (0.55f));
+    g.strokePath (lite, PathStrokeType (jmax (0.7f, size * 0.010f)));
+    g.setColour (Colour (0xff08090b));
+    g.drawEllipse (capBox (rCap), 1.2f);
+    const float rTop = rCap * 0.76f;                                                    // raised top face
+    ColourGradient face (Colour (isMain ? 0xff5a616d : 0xff4c525d), c.x - rTop * 0.35f, c.y - rTop * 0.6f,
+                         Colour (0xff1c1f24), c.x + rTop * 0.55f, c.y + rTop, true);
+    g.setGradientFill (face);
+    g.fillEllipse (capBox (rTop));
+    g.setColour (Colour (0xff0e1013));
+    g.drawEllipse (capBox (rTop), 1.4f);
+    {   Path rim; rim.addCentredArc (c.x, c.y, rTop - 1.2f, rTop - 1.2f, 0, -MathConstants<float>::pi * 0.55f, MathConstants<float>::pi * 0.05f, true);
+        g.setColour (Colours::white.withAlpha (0.10f));
+        g.strokePath (rim, PathStrokeType (1.4f, PathStrokeType::curved, PathStrokeType::rounded)); }
+    // pointer: engraved line into the skirt; main knobs also get an accent dot
+    const auto p1 = c.getPointOnCircumference (rTop * 0.30f, angle), p2 = c.getPointOnCircumference (rCap * 0.95f, angle);
+    g.setColour (Colours::black.withAlpha (0.5f));
+    g.drawLine ({ p1.translated (0, 1), p2.translated (0, 1) }, isMain ? 3.6f : 3.0f);
     g.setColour (Colour (0xfff2f4f7));
-    g.drawLine ({ p1, p2 }, 2.5f);
+    g.drawLine ({ p1, p2 }, isMain ? 3.0f : 2.5f);
+    if (isMain)
+    {
+        const auto d = c.getPointOnCircumference (rTop * 0.62f, angle);
+        g.setColour (s.isEnabled() ? accent : Theme::muted);
+        g.fillEllipse (d.x - 2.6f, d.y - 2.6f, 5.2f, 5.2f);
+    }
     if (s.hasKeyboardFocus (false))
     {
         g.setColour (Theme::streamA);

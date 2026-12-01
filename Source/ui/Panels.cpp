@@ -75,8 +75,8 @@ void Knob::updateText() { value.setText (param->getCurrentValueAsText(), dontSen
 void Knob::resized()
 {
     auto r = getLocalBounds();
-    value.setBounds (r.removeFromBottom (13));
-    name.setBounds (r.removeFromBottom (13));
+    value.setBounds (r.removeFromBottom (12));
+    name.setBounds (r.removeFromBottom (12));
     slider.setBounds (r.withSizeKeepingCentre (jmin (r.getWidth(), r.getHeight()), jmin (r.getWidth(), r.getHeight())));
 }
 
@@ -107,10 +107,12 @@ ModulePanel::ModulePanel (MasterItProcessor& p, const String& t, const String& e
     addAndMakeVisible (title);
 }
 
-void ModulePanel::addKnob (const String& id, const String& nm, bool bipolar, bool fromEnd)
+void ModulePanel::addKnob (const String& id, const String& nm, bool bipolar, bool fromEnd, bool main)
 {
     auto* k = knobs.add (new Knob (proc, id, nm, bipolar));
+    k->isMain = main;
     k->slider.getProperties().set ("fromEnd", fromEnd);
+    k->slider.getProperties().set ("main", main);
     k->setAlpha (title.getToggleState() ? 1.0f : 0.42f);
     addAndMakeVisible (k);
 }
@@ -144,22 +146,48 @@ void ModulePanel::paint (Graphics& g)
     g.setColour (Theme::moduleLine); g.drawRoundedRectangle (r, 12.0f, 1.0f);
 }
 
+int ModulePanel::preferredWidth() const
+{
+    int nMain = 0, nReg = 0;
+    for (auto* k : knobs) (k->isMain ? nMain : nReg) += 1;
+    const int regRow = nReg * regCell + (extras.isEmpty() ? 0 : (nReg > 0 ? extrasW : 64));
+    return jmax (nMain * mainCell, regRow) + 2 * pad;
+}
+
 void ModulePanel::resized()
 {
-    auto r = getLocalBounds().reduced (10, 9);
+    auto r = getLocalBounds().reduced (pad);
     title.setBounds (r.removeFromTop (18));
     r.removeFromTop (6);
-    if (! extras.isEmpty())
+
+    Array<Knob*> mains, regs;
+    for (auto* k : knobs) (k->isMain ? mains : regs).add (k);
+
+    auto mainRow = r.removeFromTop (mainKnob + labelH);
+    if (! mains.isEmpty())
     {
-        auto row = r.removeFromBottom (24);
-        const int w = (row.getWidth() - 4 * (extras.size() - 1)) / extras.size();
-        for (auto* e : extras) { e->setBounds (row.removeFromLeft (w)); row.removeFromLeft (4); }
-        r.removeFromBottom (6);
+        const int cw = mainRow.getWidth() / mains.size();
+        for (int i = 0; i < mains.size(); ++i)
+            mains[i]->setBounds (Rectangle<int> (mainRow.getX() + i * cw, mainRow.getY(), cw, mainRow.getHeight())
+                                     .withSizeKeepingCentre (jmin (cw, mainCell), mainRow.getHeight()));
     }
-    const int rows = jmax (1, (knobs.size() + cols - 1) / cols);
-    const int cw = r.getWidth() / cols, ch = jmin (92, r.getHeight() / rows);
-    for (int i = 0; i < knobs.size(); ++i)
-        knobs[i]->setBounds (r.getX() + (i % cols) * cw, r.getY() + (i / cols) * (ch + 2), cw, ch);
+    r.removeFromTop (4);
+    auto row = r.removeFromTop (regKnob + labelH);
+
+    if (! extras.isEmpty())
+    {   // vertical stack of buttons, centred on the knob area of the bottom row
+        auto col = regs.isEmpty() ? row.withSizeKeepingCentre (64, row.getHeight()) : row.removeFromRight (extrasW);
+        const int bh = 24, gapY = 6, stackH = extras.size() * bh + (extras.size() - 1) * gapY;
+        int y = col.getY() + (regKnob - stackH) / 2 + 4;
+        for (auto* e : extras) { e->setBounds (col.getX(), y, col.getWidth(), bh); y += bh + gapY; }
+    }
+    if (! regs.isEmpty())
+    {
+        const int cw = row.getWidth() / regs.size();
+        for (int i = 0; i < regs.size(); ++i)
+            regs[i]->setBounds (Rectangle<int> (row.getX() + i * cw, row.getY(), cw, row.getHeight())
+                                    .withSizeKeepingCentre (jmin (cw, regCell + 6), row.getHeight()));
+    }
 }
 
 // ============================================================================ Header

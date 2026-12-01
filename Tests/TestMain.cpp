@@ -286,10 +286,10 @@ static void testEditor (const String& pngPath)
     p.refs.loadBuffer (0, noise (48000, -14, 20, 3), 48000, "Demo Reference.wav");
     auto buf = noise (48000, -18, 3, 4); processAll (p, buf);
     std::unique_ptr<AudioProcessorEditor> ed (p.createEditor());
-    ed->setSize (1280, 820);
+    ed->setSize (MainView::W, MainView::H);
     MessageManager::getInstance()->runDispatchLoopUntil (300);
     auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-    check (img.getWidth() == 1280 && img.getHeight() == 820, "Editor renders at 1280x820");
+    check (img.getWidth() == MainView::W && img.getHeight() == MainView::H, "Editor renders at full design size");
     if (pngPath.isNotEmpty())
     {
         File f (pngPath); f.deleteFile();

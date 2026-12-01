@@ -32,6 +32,7 @@ public:
     {   // Shift = fine (1/5 speed). Double-click / Alt-click = default (JUCE).
         void mouseDown (const juce::MouseEvent& e) override { setMouseDragSensitivity (e.mods.isShiftDown() ? 1100 : 220); juce::Slider::mouseDown (e); }
     } slider;
+    bool isMain = false;
 private:
     void updateText();
     juce::Label name, value;
@@ -44,7 +45,11 @@ class ModulePanel : public juce::Component
 {
 public:
     ModulePanel (MasterItProcessor&, const juce::String& title, const juce::String& enableID, int columns);
-    void addKnob (const juce::String& id, const juce::String& name, bool bipolar = false, bool fromEnd = false);
+    void addKnob (const juce::String& id, const juce::String& name, bool bipolar = false, bool fromEnd = false, bool main = false);
+    // Layout: main knobs on a top row (big), regular knobs below; extra buttons stack in a column on the right.
+    static constexpr int mainKnob = 88, mainCell = 92, regKnob = 73, regCell = 73, labelH = 24, pad = 8, extrasW = 46;
+    static int preferredHeight() { return pad + 24 + mainKnob + labelH + 4 + regKnob + labelH + pad; }
+    int preferredWidth() const;
     juce::TextButton& addToggle (const juce::String& id, const juce::String& label);   // parameter toggle
     juce::TextButton& addAction (const juce::String& label, std::function<void()>);   // momentary action
     void paint (juce::Graphics&) override;
