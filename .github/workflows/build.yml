@@ -1,0 +1,77 @@
+name: Build Master It
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows
+            pluginval_zip: pluginval_Windows.zip
+            pluginval_bin: ./pluginval.exe
+          - os: macos-14
+            name: macOS
+            pluginval_zip: pluginval_macOS.zip
+            pluginval_bin: ./pluginval.app/Contents/MacOS/pluginval
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.name }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache JUCE download
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: juce-8.0.15-${{ runner.os }}
+
+      - name: Configure
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" == "macOS" ]; then
+            cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+          else
+            cmake -B build -G "Visual Studio 17 2022" -A x64
+          fi
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Run unit tests (54 checks, EBU 3341/3342, null, limiter, A/B, UI)
+        shell: bash
+        run: |
+          T=$(find build -type f \( -name "MasterItTests" -o -name "MasterItTests.exe" \) | head -1)
+          "$T"
+
+      - name: pluginval (strictness 10)
+        shell: bash
+        run: |
+          curl -sSL -o pv.zip "https://github.com/Tracktion/pluginval/releases/latest/download/${{ matrix.pluginval_zip }}"
+          unzip -q pv.zip
+          VST3=$(find build -type d -name "Master It.vst3" -path "*Release*" | head -1)
+          ${{ matrix.pluginval_bin }} --strictness-level 10 --validate-in-process --output-dir pluginval-logs "$VST3"
+
+      - name: Upload plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: MasterIt-${{ matrix.name }}
+          path: |
+            build/MasterIt_artefacts/Release/VST3
+            build/MasterIt_artefacts/Release/AU
+            build/MasterIt_artefacts/Release/Standalone
+          if-no-files-found: warn
+
+      - name: Upload pluginval logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pluginval-logs-${{ matrix.name }}
+          path: pluginval-logs
+          if-no-files-found: ignore
