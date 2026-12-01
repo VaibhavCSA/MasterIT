@@ -25,6 +25,30 @@ GitHub Actions (`.github/workflows/build.yml`) builds Windows and macOS on every
 2. In FL Studio, open Options → Manage plugins → Find installed plugins.
 3. Load Master It on the master channel as the **last** insert.
 
+## Pages
+
+- **MASTER:** the full faceplate in two rows (INPUT · TONE · COLOUR / DYNAMICS · LOUDNESS · OUTPUT), a gain view and the meters.
+- **REFERENCE:** a large waveform / spectrum / ears display, 8 reference slots, playback modes, cues, loops and Match B > A.
+
+## One-button streaming target
+
+1. Pick a target in the header: Spotify, Apple Music, YouTube, Tidal, Amazon, Deezer, Club / DJ or Broadcast R128.
+2. Press **MASTER** and play the loudest section (the drop).
+3. Master It sets the true-peak ceiling, measures your output and adjusts LOUD (and OUTPUT if needed) in passes until it is within 0.3 LU of the target. Your tone and dynamics settings are not changed.
+
+Tests prove it on a music-like signal for Spotify, Apple Music, Club and Broadcast: each lands within 0.3 LU, with TP at or below the ceiling.
+
+## Help
+
+Every knob has a small **i**. Click it to see what the knob does plus tips. Click it again, click anywhere else, or press Esc to close.
+
+## Sound-match tools
+
+```bash
+MasterItTests --render mix.wav out.wav loud=60 drive=30   # any parameter id=value
+MasterItTests --compare masterplan.wav masterit.wav       # loudness, TP, PSR, crest, width, octave-band tone
+```
+
 ## Signal flow
 
 ```

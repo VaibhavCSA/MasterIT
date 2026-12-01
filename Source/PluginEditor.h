@@ -13,7 +13,10 @@ public:
     void resized() override;
     bool isInterestedInFileDrag (const juce::StringArray&) override { return true; }
     void filesDropped (const juce::StringArray&, int, int) override;
-    static constexpr int W = 1280, faceY = 514, H = faceY + 253 + 13;   // 780: faceplate height = ModulePanel::preferredHeight()
+    static constexpr int W = 1280, H = 780;
+    // Two pages: 0 = MASTER (Master Plan-style faceplate + gain view), 1 = REFERENCE (Metric AB-style).
+    void setPage (int p);
+    int page() const { return pageIdx; }
     void setTab (int t);
     RefStrip& refStrip() { return refs; }
 private:
@@ -21,7 +24,7 @@ private:
     MasterItProcessor& proc;
     MasterItLookAndFeel lnf;
     Header header;
-    juce::OwnedArray<juce::TextButton> tabs;
+    juce::OwnedArray<juce::TextButton> tabs, pageTabs;
     juce::TextButton play;
     WaveView wave;
     SpectrumView spectrum;
@@ -30,7 +33,7 @@ private:
     MeterPanel meters;
     juce::OwnedArray<ModulePanel> modules;
     juce::TooltipWindow tips { this, 700 };
-    int tab = 0, frame = 0, lastAb = -1, lastSlot = -1;
+    int pageIdx = 0, tab = 0, frame = 0, lastAb = -1, lastSlot = -1;
 };
 
 class MasterItEditor : public juce::AudioProcessorEditor

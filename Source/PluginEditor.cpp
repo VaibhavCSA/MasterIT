@@ -6,7 +6,21 @@ MainView::MainView (MasterItProcessor& p)
     : proc (p), header (p), wave (p), spectrum (p), ears (p), refs (p), meters (p)
 {
     setLookAndFeel (&lnf);
+    setComponentID ("mainView");          // host for the "i" callouts
     addAndMakeVisible (header);
+
+    const char* pageNames[] = { "MASTER", "REFERENCE" };
+    for (int i = 0; i < 2; ++i)
+    {
+        auto* b = pageTabs.add (new TextButton (pageNames[i]));
+        b->getProperties().set ("fontSize", 12.0f);
+        b->getProperties().set ("bold", true);
+        b->setColour (TextButton::buttonOnColourId, i == 0 ? Theme::accent : Theme::streamB);
+        b->setColour (TextButton::textColourOnId, Theme::bg);
+        b->setTooltip (i == 0 ? "Mastering page: the full faceplate" : "Reference page: load tracks and compare A|B");
+        b->onClick = [this, i] { setPage (i); };
+        addAndMakeVisible (b);
+    }
 
     const char* tabNames[] = { "Waveform - Gain", "Spectrum", "Ears only" };
     for (int i = 0; i < 3; ++i)
@@ -63,6 +77,7 @@ MainView::MainView (MasterItProcessor& p)
     refs.onSlotChosen = [this] { wave.repaint(); };
     setSize (W, H);
     setTab (0);
+    setPage ((int) proc.apvts.state.getProperty ("page", 0));
     refs.refresh();
     startTimerHz (30);
 }
@@ -79,40 +94,77 @@ void MainView::setTab (int t)
     wave.setVisible (t == 0); spectrum.setVisible (t == 1); ears.setVisible (t == 2);
 }
 
+void MainView::setPage (int p)
+{
+    pageIdx = jlimit (0, 1, p);
+    proc.apvts.state.setProperty ("page", pageIdx, nullptr);
+    for (int i = 0; i < pageTabs.size(); ++i) pageTabs[i]->setToggleState (i == pageIdx, dontSendNotification);
+    const bool master = pageIdx == 0;
+    for (auto* m : modules) m->setVisible (master);
+    for (auto* b : tabs) b->setVisible (! master);
+    play.setVisible (! master);
+    refs.setVisible (! master);
+    if (master) setTab (0);                                   // gain view on the master page
+    else        setTab (tab);
+    resized();
+    repaint();
+}
+
 void MainView::paint (Graphics& g)
 {
     g.fillAll (Theme::bg);
-    g.setColour (Theme::face);
-    g.fillRect (0, 500, W, H - 500);
-    g.setColour (Theme::buttonLine);
-    g.fillRect (0, 500, W, 1);
+    if (pageIdx == 0 && ! modules.isEmpty())
+    {   // faceplate backdrop behind the modules
+        const int top = modules[0]->getY() - 10;
+        g.setColour (Theme::face);
+        g.fillRoundedRectangle (Rectangle<int> (8, top, modules[2]->getRight() + 8 - 8, H - top - 4).toFloat(), 14.0f);
+        g.setColour (Theme::buttonLine);
+        g.drawRoundedRectangle (Rectangle<int> (8, top, modules[2]->getRight() + 8 - 8, H - top - 4).toFloat().reduced (0.5f), 14.0f, 1.0f);
+    }
 }
 
 void MainView::resized()
 {
     header.setBounds (0, 0, W, 58);
-    // HUD: x 16..(W-16), y 70..488
-    const int hudX = 16, hudY = 70, metersW = 322, gap = 12;
+    const int x0 = 16, y0 = 70, metersW = 322, gap = 12, bottom = H - 12;
     const int leftW = W - 32 - metersW - gap;
-    int x = hudX;
-    for (auto* b : tabs) { const int w = b == tabs[0] ? 120 : 84; b->setBounds (x, hudY, w, 28); x += w + 6; }
-    play.setBounds (hudX + leftW - 64, hudY, 64, 28);
-    const Rectangle<int> display (hudX, hudY + 36, leftW, 262);
-    wave.setBounds (display); spectrum.setBounds (display); ears.setBounds (display);
-    refs.setBounds (hudX, display.getBottom() + 8, leftW, 488 - display.getBottom() - 8);
-    meters.setBounds (hudX + leftW + gap, hudY, metersW, 418);
+    meters.setBounds (x0 + leftW + gap, y0, metersW, bottom - y0);       // full-height meters on both pages
 
-    // FACEPLATE: sized to its content (no dead space). Each module gets its preferred width plus an even share of slack.
-    auto face = Rectangle<int> (16, faceY, W - 32, ModulePanel::preferredHeight());
-    int need = 10 * (modules.size() - 1);
-    for (auto* m : modules) need += m->preferredWidth();
-    const int extra = jmax (0, face.getWidth() - need) / modules.size();
-    jassert (need <= face.getWidth());
-    for (int i = 0; i < modules.size(); ++i)
+    int x = x0;
+    for (auto* b : pageTabs) { b->setBounds (x, y0, 112, 28); x += 118; }
+    x += 18;
+    for (auto* b : tabs) { const int w = b == tabs[0] ? 120 : 84; b->setBounds (x, y0, w, 28); x += w + 6; }
+    play.setBounds (x0 + leftW - 64, y0, 64, 28);
+
+    if (pageIdx == 1)
+    {   // REFERENCE: tall display + reference strip
+        const int refsH = 104;
+        const Rectangle<int> display (x0, y0 + 36, leftW, bottom - refsH - 8 - (y0 + 36));
+        wave.setBounds (display); spectrum.setBounds (display); ears.setBounds (display);
+        refs.setBounds (x0, display.getBottom() + 8, leftW, refsH);
+        return;
+    }
+
+    // MASTER: big faceplate in two rows of three modules, gain view above it
+    for (auto* m : modules) m->setKnobSizes (96, 80);
+    const int rowH = modules[0]->preferredHeight(), rowGap = 10;
+    const int faceTop = bottom - 2 * rowH - rowGap;
+    const Rectangle<int> display (x0, y0 + 36, leftW, faceTop - 20 - (y0 + 36));
+    wave.setBounds (display); spectrum.setBounds (display); ears.setBounds (display);
+
+    for (int row = 0; row < 2; ++row)
     {
-        const int w = i == modules.size() - 1 ? face.getWidth() : modules[i]->preferredWidth() + extra;
-        modules[i]->setBounds (face.removeFromLeft (w));
-        face.removeFromLeft (10);
+        auto r = Rectangle<int> (x0, faceTop + row * (rowH + rowGap), leftW, rowH);
+        int need = 2 * 10;
+        for (int i = 0; i < 3; ++i) need += modules[row * 3 + i]->preferredWidth();
+        jassert (need <= r.getWidth());
+        const int extra = jmax (0, r.getWidth() - need) / 3;
+        for (int i = 0; i < 3; ++i)
+        {
+            auto* m = modules[row * 3 + i];
+            m->setBounds (i == 2 ? r : r.removeFromLeft (m->preferredWidth() + extra));
+            r.removeFromLeft (10);
+        }
     }
 }
 
@@ -132,7 +184,7 @@ void MainView::timerCallback()
     if (tab == 2 && frame % 3 == 0) ears.repaint();
     meters.refresh();
     play.setButtonText (proc.refs.isPlaying() ? "Pause" : "Play");
-    if (frame % 6 == 0 || ab != lastAb || slot != lastSlot) { refs.refresh(); header.repaint(); }
+    if (frame % 6 == 0 || ab != lastAb || slot != lastSlot) { refs.refresh(); header.refreshTarget(); header.repaint(); }
     lastAb = ab; lastSlot = slot;
 }
 

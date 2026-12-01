@@ -23,6 +23,23 @@ private:
 };
 
 // Rotary knob + name + value readout, attached to one parameter.
+// Small "i" button. Click to open a callout with what the control does plus tips (never on hover).
+class InfoButton : public juce::Button
+{
+public:
+    explicit InfoButton (const juce::String& infoID);
+    ~InfoButton() override;
+    void paintButton (juce::Graphics&, bool over, bool down) override;
+    void clicked() override;
+    void closePopup();
+    bool isPopupOpen() const { return popup != nullptr; }
+    static juce::Component* hostFor (juce::Component*);   // the MainView (componentID "mainView")
+    const juce::String& infoID() const { return id; }
+private:
+    juce::String id;
+    std::unique_ptr<juce::Component> popup;   // non-modal: lives inside the plugin window, works in every host
+};
+
 class Knob : public juce::Component
 {
 public:
@@ -36,6 +53,7 @@ public:
 private:
     void updateText();
     juce::Label name, value;
+    InfoButton info;
     juce::RangedAudioParameter* param;
     std::unique_ptr<APVTS::SliderAttachment> attach;
 };
@@ -47,8 +65,9 @@ public:
     ModulePanel (MasterItProcessor&, const juce::String& title, const juce::String& enableID, int columns);
     void addKnob (const juce::String& id, const juce::String& name, bool bipolar = false, bool fromEnd = false, bool main = false);
     // Layout: main knobs on a top row (big), regular knobs below; extra buttons stack in a column on the right.
-    static constexpr int mainKnob = 88, mainCell = 92, regKnob = 73, regCell = 73, labelH = 24, pad = 8, extrasW = 46;
-    static int preferredHeight() { return pad + 24 + mainKnob + labelH + 4 + regKnob + labelH + pad; }
+    void setKnobSizes (int mainPx, int regularPx) { mainKnob = mainPx; mainCell = mainPx + 4; regKnob = regCell = regularPx; resized(); }
+    int preferredHeight() const { return pad + 24 + mainKnob + labelH + 4 + regKnob + labelH + pad; }
+    static constexpr int labelH = 24, pad = 8, extrasW = 46;
     int preferredWidth() const;
     juce::TextButton& addToggle (const juce::String& id, const juce::String& label);   // parameter toggle
     juce::TextButton& addAction (const juce::String& label, std::function<void()>);   // momentary action
@@ -63,6 +82,7 @@ private:
     juce::OwnedArray<juce::TextButton> extras;
     juce::OwnedArray<APVTS::ButtonAttachment> extraAttach;
     int cols;
+    int mainKnob = 88, mainCell = 92, regKnob = 73, regCell = 73;
 };
 
 class Header : public juce::Component
@@ -71,9 +91,12 @@ public:
     explicit Header (MasterItProcessor&);
     void paint (juce::Graphics&) override;
     void resized() override;
+    void refreshTarget();
 private:
     MasterItProcessor& proc;
     juce::TextButton preset { "Init  v" }, bypass { "BYPASS" };
+    juce::TextButton target, masterBtn { "MASTER" };
+    InfoButton targetInfo { "target" };
     ChoiceButtons snaps, ab;
     std::unique_ptr<APVTS::ButtonAttachment> bypassAttach;
 };

@@ -1,4 +1,5 @@
 #include "Panels.h"
+#include "InfoText.h"
 
 using namespace juce;
 
@@ -36,7 +37,146 @@ void ChoiceButtons::resized()
 }
 
 // ============================================================================ Knob
+// ============================================================================ InfoButton
+namespace
+{
+struct InfoContent : Component
+{
+    explicit InfoContent (const InfoText::Entry& e) : entry (e)
+    {
+        const float w = 300;
+        title.append (e.title, Theme::sans (13.0f, true), Theme::text);
+        body.append (e.what, Theme::sans (12.0f), Theme::textSoft);
+        tips.append ("TIPS\n", Theme::sans (10.0f, true), Theme::accent);
+        tips.append (e.tips, Theme::sans (11.5f), Theme::text);
+        for (auto* a : { &title, &body, &tips }) a->setWordWrap (AttributedString::byWord);
+        auto h = [w] (const AttributedString& a) { TextLayout l; l.createLayout (a, w); return l.getHeight(); };
+        hTitle = h (title); hBody = h (body); hTips = h (tips);
+        setSize ((int) w + 24, (int) (hTitle + hBody + hTips + 24 + 20));
+    }
+    void paint (Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (12);
+        title.draw (g, r.removeFromTop (hTitle)); r.removeFromTop (8);
+        body.draw (g, r.removeFromTop (hBody)); r.removeFromTop (10);
+        g.setColour (Theme::line); g.fillRect (r.getX(), r.getY() - 5, r.getWidth(), 1.0f);
+        tips.draw (g, r);
+    }
+    const InfoText::Entry& entry;
+    AttributedString title, body, tips;
+    float hTitle = 0, hBody = 0, hTips = 0;
+};
+}
+
+InfoButton::InfoButton (const String& infoID) : Button ("info"), id (infoID)
+{
+    setTooltip ("What does this do?");
+    setWantsKeyboardFocus (false);
+}
+
+void InfoButton::paintButton (Graphics& g, bool over, bool down)
+{
+    auto r = getLocalBounds().toFloat().reduced (1.0f);
+    const float d = jmin (r.getWidth(), r.getHeight());
+    auto c = r.withSizeKeepingCentre (d, d);
+    const bool hi = over || down || getToggleState();
+    g.setColour (hi ? Theme::accent.withAlpha (0.25f) : Colour (0xff22262d));
+    g.fillEllipse (c);
+    g.setColour (hi ? Theme::accent : Theme::muted);
+    g.drawEllipse (c, 1.0f);
+    g.setFont (Theme::sans (d * 0.72f, true));
+    g.drawText ("i", c.translated (0, 0.5f), Justification::centred);
+}
+
+Component* InfoButton::hostFor (Component* c)
+{
+    for (auto* p = c; p != nullptr; p = p->getParentComponent())
+        if (p->getComponentID() == "mainView") return p;
+    return c->getTopLevelComponent();
+}
+
+namespace
+{
+// Bubble that holds the help text. Closes on: clicking the same "i", clicking anywhere else, or Esc.
+struct InfoPopup : Component
+{
+    InfoPopup (InfoButton& src, const InfoText::Entry& e, Component& host) : source (src), hostComp (host), content (e)
+    {
+        setComponentID ("infoPopup");
+        addAndMakeVisible (content);
+        content.setInterceptsMouseClicks (false, false);
+        setSize (content.getWidth(), content.getHeight() + arrow);
+        hostComp.addMouseListener (this, true);
+        setWantsKeyboardFocus (true);
+    }
+    ~InfoPopup() override { hostComp.removeMouseListener (this); }
+    void place (Rectangle<int> anchor)
+    {
+        below = anchor.getBottom() + getHeight() + 6 < hostComp.getHeight();
+        int x = jlimit (6, hostComp.getWidth() - getWidth() - 6, anchor.getCentreX() - getWidth() / 2);
+        int y = below ? anchor.getBottom() + 2 : anchor.getY() - getHeight() - 2;
+        setTopLeftPosition (x, y);
+        arrowX = (float) (anchor.getCentreX() - x);
+        content.setTopLeftPosition (0, below ? arrow : 0);
+    }
+    void paint (Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (0.5f);
+        auto body = below ? r.withTrimmedTop ((float) arrow) : r.withTrimmedBottom ((float) arrow);
+        Path p; p.addRoundedRectangle (body, 8.0f);
+        const float ay = below ? body.getY() : body.getBottom(), tip = below ? r.getY() : r.getBottom();
+        p.addTriangle (arrowX - 7, ay, arrowX + 7, ay, arrowX, tip);
+        g.setColour (Colours::black.withAlpha (0.35f)); g.fillPath (p, AffineTransform::translation (0, 3));
+        g.setColour (Colour (0xff1b1f25)); g.fillPath (p);
+        g.setColour (Theme::accent.withAlpha (0.6f)); g.strokePath (p, PathStrokeType (1.0f));
+    }
+    void mouseDown (const MouseEvent& e) override
+    {
+        if (e.eventComponent == this || isParentOf (e.eventComponent) || e.eventComponent == &source) return;
+        auto safe = Component::SafePointer<InfoButton> (&source);
+        MessageManager::callAsync ([safe] { if (safe != nullptr) safe->closePopup(); });
+    }
+    bool keyPressed (const KeyPress& k) override
+    {
+        if (k == KeyPress::escapeKey) { auto safe = Component::SafePointer<InfoButton> (&source);
+                                        MessageManager::callAsync ([safe] { if (safe != nullptr) safe->closePopup(); }); return true; }
+        return false;
+    }
+    static constexpr int arrow = 9;
+    InfoButton& source; Component& hostComp; InfoContent content;
+    bool below = true; float arrowX = 20;
+};
+
+Component::SafePointer<InfoButton> openInfo;   // only one help bubble at a time
+}
+
+InfoButton::~InfoButton() { closePopup(); }
+
+void InfoButton::closePopup()
+{
+    if (popup != nullptr) { if (auto* p = popup->getParentComponent()) p->removeChildComponent (popup.get()); popup.reset(); }
+    setToggleState (false, dontSendNotification);
+    repaint();
+}
+
+void InfoButton::clicked()
+{
+    if (popup != nullptr) { closePopup(); return; }               // second click closes it
+    if (openInfo != nullptr && openInfo != this) openInfo->closePopup();
+    auto* e = InfoText::find (id);
+    if (e == nullptr) return;
+    auto* host = hostFor (this);
+    auto p = std::make_unique<InfoPopup> (*this, *e, *host);
+    p->place (host->getLocalArea (this, getLocalBounds()));
+    host->addAndMakeVisible (*p);
+    p->toFront (true);
+    popup = std::move (p);
+    openInfo = this;
+    setToggleState (true, dontSendNotification);
+}
+
 Knob::Knob (MasterItProcessor& p, const String& paramID, const String& nm, bool bipolar)
+    : info (paramID)
 {
     param = p.apvts.getParameter (paramID);
     slider.setSliderStyle (Slider::RotaryVerticalDrag);
@@ -67,6 +207,7 @@ Knob::Knob (MasterItProcessor& p, const String& paramID, const String& nm, bool 
         param->setValueNotifyingHost (v);
         updateText(); };
     addAndMakeVisible (value);
+    addAndMakeVisible (info);
     updateText();
 }
 
@@ -78,6 +219,8 @@ void Knob::resized()
     value.setBounds (r.removeFromBottom (12));
     name.setBounds (r.removeFromBottom (12));
     slider.setBounds (r.withSizeKeepingCentre (jmin (r.getWidth(), r.getHeight()), jmin (r.getWidth(), r.getHeight())));
+    const int is = jlimit (13, 16, slider.getWidth() / 5);                 // "i" sits in the knob's top-right corner
+    info.setBounds (slider.getRight() - is + 2, slider.getY(), is, is);
 }
 
 // ============================================================================ ModulePanel
@@ -208,6 +351,32 @@ Header::Header (MasterItProcessor& p)
             if (r == 2) proc.resetMeters(); });
     };
     addAndMakeVisible (preset);
+
+    // one-button streaming target
+    target.getProperties().set ("fontSize", 12.0f);
+    target.setTooltip ("Choose the loudness target (platform)");
+    target.onClick = [this] {
+        PopupMenu m;
+        const auto& ts = mi::streamTargets();
+        for (int i = 0; i < (int) ts.size(); ++i)
+            m.addItem (i + 1, String (ts[(size_t) i].name) + "   " + String (ts[(size_t) i].lufs, 0) + " LUFS / " + String (ts[(size_t) i].tpDb, 1) + " dBTP",
+                       true, i == proc.targetIndex());
+        m.showMenuAsync (PopupMenu::Options().withTargetComponent (target), [this] (int r) {
+            if (r > 0) { proc.setTargetIndex (r - 1); refreshTarget(); } });
+    };
+    addAndMakeVisible (target);
+    masterBtn.getProperties().set ("fontSize", 12.0f);
+    masterBtn.getProperties().set ("bold", true);
+    masterBtn.setColour (TextButton::buttonColourId, Theme::accent);
+    masterBtn.setColour (TextButton::textColourOffId, Theme::bg);
+    masterBtn.setTooltip ("Master to the selected target: play the loudest part, Master It sets Loud and the ceiling");
+    masterBtn.onClick = [this] {
+        if (proc.targetState() == MasterItProcessor::TargetState::listening) proc.stopTarget();
+        else proc.startTarget (proc.targetIndex());
+        refreshTarget(); };
+    addAndMakeVisible (masterBtn);
+    addAndMakeVisible (targetInfo);
+    refreshTarget();
     for (int i = 0; i < 3; ++i)
     {
         snaps.button (i).getProperties().set ("bold", true);
@@ -242,10 +411,19 @@ void Header::paint (Graphics& g)
     g.setColour (Theme::muted); g.setFont (Theme::sans (11.0f));
     g.drawText ("by FEN!X", 158, 2, 60, getHeight(), Justification::centredLeft);
     g.drawText ("SNAPSHOT", snaps.getX() - 70, 0, 66, getHeight(), Justification::centredRight);
-    g.drawText (proc.getParam (PID::truePeak) > 0.5f ? "TP 4x" : "TP off", ab.getX() - 72, 0, 60, getHeight(), Justification::centredRight);
+    g.drawText (proc.getParam (PID::truePeak) > 0.5f ? "TP 4x" : "TP off", ab.getX() - 56, 0, 46, getHeight(), Justification::centredRight);
     auto abBg = ab.getBounds().toFloat().expanded (4);
     g.setColour (Theme::meterBg); g.fillRoundedRectangle (abBg, 12);
     g.setColour (Theme::buttonLine); g.drawRoundedRectangle (abBg, 12, 1);
+}
+
+void Header::refreshTarget()
+{
+    const auto& t = mi::streamTargets()[(size_t) proc.targetIndex()];
+    target.setButtonText ("TARGET: " + String (t.name) + "  v");
+    const bool busy = proc.targetState() == MasterItProcessor::TargetState::listening;
+    masterBtn.setButtonText (busy ? "STOP" : "MASTER");
+    masterBtn.setColour (TextButton::buttonColourId, busy ? Theme::streamB : Theme::accent);
 }
 
 void Header::resized()
@@ -257,6 +435,12 @@ void Header::resized()
     snaps.setBounds (r.removeFromLeft (110).withSizeKeepingCentre (110, 34));
     r.removeFromLeft (16);
     bypass.setBounds (r.removeFromLeft (84).withSizeKeepingCentre (84, 34));
+    r.removeFromLeft (16);
+    target.setBounds (r.removeFromLeft (170).withSizeKeepingCentre (170, 34));
+    r.removeFromLeft (6);
+    masterBtn.setBounds (r.removeFromLeft (92).withSizeKeepingCentre (92, 34));
+    r.removeFromLeft (6);
+    targetInfo.setBounds (r.removeFromLeft (16).withSizeKeepingCentre (16, 16));
     ab.setBounds (r.removeFromRight (232).withSizeKeepingCentre (224, 40));
 }
 
@@ -538,6 +722,36 @@ void MeterPanel::paint (Graphics& g)
     g.setColour (Theme::line); g.fillRect (bar.getCentreX() - 0.5f, bar.getY(), 1.0f, bar.getHeight());
     const float cx = bar.getX() + (m.correlation() + 1.0f) * 0.5f * bar.getWidth();
     g.setColour (m.correlation() < 0 ? Theme::red : sc); g.fillRoundedRectangle (cx - 2, bar.getY() - 2, 4, 12, 2);
+
+    // streaming target: where the A output sits against the chosen platform
+    col.removeFromTop (14);
+    if (col.getHeight() < 90) return;
+    const auto& t = mi::streamTargets()[(size_t) proc.targetIndex()];
+    auto box = col.removeFromTop (jmin (150.0f, col.getHeight())).reduced (0, 2);
+    g.setColour (Theme::bg); g.fillRoundedRectangle (box, 8);
+    auto in = box.reduced (10, 8);
+    g.setColour (Theme::muted); g.setFont (Theme::sans (9.5f));
+    g.drawText ("TARGET", in.removeFromTop (12), Justification::centredLeft);
+    g.setColour (Theme::text); g.setFont (Theme::sans (13.0f, true));
+    g.drawText (String (t.name), in.removeFromTop (18), Justification::centredLeft);
+    g.setColour (Theme::textSoft); g.setFont (Theme::mono (11.0f));
+    g.drawText (String (t.lufs, 1) + " LUFS   " + String (t.tpDb, 1) + " dBTP", in.removeFromTop (15), Justification::centredLeft);
+    in.removeFromTop (6);
+    const bool haveA = proc.meterA.hasIntegrated();
+    const float d = proc.meterA.integrated() - t.lufs, tpA = proc.meterA.truePeakMax();
+    const bool okL = haveA && std::abs (d) <= 1.0f, okTp = tpA <= t.tpDb + 0.05f;
+    g.setFont (Theme::mono (12.0f));
+    g.setColour (! haveA ? Theme::muted : okL ? Theme::accent : Theme::streamB);
+    auto tpRow = in.removeFromTop (16);
+    const auto luCell = tpRow.removeFromLeft (tpRow.getWidth() * 0.5f);
+    g.drawText (haveA ? "A: " + String (d >= 0 ? "+" : "") + String (d, 1) + " LU" : "A: --.- LU", luCell, Justification::centredLeft);
+    g.setColour (tpA < -119 ? Theme::muted : okTp ? Theme::accent : Theme::red);
+    g.drawText ("TP " + (tpA < -119 ? String ("--.-") : String (tpA, 1)), tpRow, Justification::centredLeft);
+    in.removeFromTop (4);
+    g.setColour (proc.targetState() == MasterItProcessor::TargetState::limit ? Theme::streamB : Theme::textSoft);
+    g.setFont (Theme::sans (11.0f));
+    const auto status = proc.targetStatus().isNotEmpty() ? proc.targetStatus() : String ("Press MASTER in the header, then play the drop.");
+    g.drawFittedText (status, in.toNearestInt(), Justification::topLeft, 4, 1.0f);
 }
 
 void MeterPanel::resized()

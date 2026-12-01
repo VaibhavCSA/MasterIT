@@ -4,6 +4,7 @@
 #include "dsp/MasterChain.h"
 #include "meter/LoudnessMeter.h"
 #include "ref/ReferencePlayer.h"
+#include "target/Targets.h"
 
 // Lock-free history for the scrolling waveform / gain view (written by audio, read by UI).
 struct WaveHistory
@@ -40,7 +41,8 @@ struct SpectrumFifo
 
 class MasterItProcessor : public juce::AudioProcessor,
                           private juce::AudioProcessorValueTreeState::Listener,
-                          private juce::AsyncUpdater
+                          private juce::AsyncUpdater,
+                          private juce::Timer
 {
 public:
     MasterItProcessor();
@@ -81,11 +83,27 @@ public:
     // Loudness-match the selected reference to the A stream (Metric AB "Match B to A"). Returns gain or nullopt.
     std::optional<float> matchSelectedReference();
     void resetMeters() { meterResetRequested = true; }
+    // --- one-button streaming target --------------------------------------------
+    // Closed loop: measure the A output's integrated loudness over a few seconds of playback,
+    // move LOUD (and OUTPUT if needed) by the error, re-measure, repeat until within 0.3 LU.
+    enum class TargetState { idle, listening, done, limit };
+    void startTarget (int index);
+    void stopTarget();
+    void targetTick();                                  // message thread (timer); public for tests
+    int targetIndex() const;                            // stored in plugin state
+    void setTargetIndex (int index);
+    TargetState targetState() const { return tState; }
+    juce::String targetStatus() const { return tStatus; }
+    int targetPass() const { return tPass; }
+    mi::LoudnessMeter meterTarget;                      // A output, reset at every pass
+
     int selectedSlot() const { return juce::jlimit (0, Params::numRefSlots - 1, (int) getParam (PID::refSlot) - 1); }
 
 private:
     void parameterChanged (const juce::String& id, float newValue) override;
     void handleAsyncUpdate() override;
+    void timerCallback() override { targetTick(); }
+    void requestTargetReset() { ++tResetReq; }
     mi::ChainSettings readSettings() const;
 
     mi::MasterChain chain;
@@ -98,6 +116,11 @@ private:
     double rmsAcc = 0; float rmsCoef = 0.9999f;
     int lastAb = 0;
     std::atomic<bool> meterResetRequested { false };
+    std::atomic<int> tResetReq { 0 }, tResetDone { 0 };
+    std::atomic<juce::int64> tSamples { 0 };            // samples with programme since last reset
+    TargetState tState = TargetState::idle;
+    juce::String tStatus;
+    int tPass = 0;
 
     // snapshots A/B/C
     std::array<juce::ValueTree, 3> snapshots;

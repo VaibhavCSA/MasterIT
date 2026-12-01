@@ -2,6 +2,7 @@
 // Usage: MasterItTests [--ui out.png]
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "ui/InfoText.h"
 #include <random>
 #include <cstdio>
 
@@ -280,6 +281,80 @@ static void testStateAndSnapshots()
     check (std::abs (q.getParam (PID::drive) - 80.0f) < 0.2f, "State restore keeps the other snapshots", String (q.getParam (PID::drive), 1));
 }
 
+// music-like test programme: noise with a 4-on-the-floor envelope plus a decaying 55 Hz kick
+static AudioBuffer<float> musicish (double sr, float dbRms, double secs, unsigned seed = 7)
+{
+    auto b = noise (sr, dbRms, secs, seed);
+    const double beat = 60.0 / 126.0;
+    for (int i = 0; i < b.getNumSamples(); ++i)
+    {
+        const double t = i / sr, ph = std::fmod (t, beat);
+        const float env = (float) (0.35 + 0.65 * std::exp (-ph * 9.0));
+        const float kick = (float) (Decibels::decibelsToGain (dbRms + 6.0f) * std::exp (-ph * 14.0) * std::sin (2 * MathConstants<double>::pi * 55.0 * ph));
+        for (int c = 0; c < 2; ++c) b.setSample (c, i, b.getSample (c, i) * env + kick);
+    }
+    return b;
+}
+
+static void testTargets()
+{
+    const double sr = 48000;
+    const int cases[] = { 0, 1, 6, 7 };   // Spotify, Apple Music, Club / DJ, Broadcast R128
+    for (int idx : cases)
+    {
+        const auto& t = mi::streamTargets()[(size_t) idx];
+        MasterItProcessor p; p.prepareToPlay (sr, 512);
+        p.startTarget (idx);
+        // one continuous programme (like a looped drop): the loop listens to the first part,
+        // an independent fresh meter checks the next 10 s with the final settings.
+        auto prog = musicish (sr, -18.0f, 160.0, 999);
+        const int chunk = (int) (sr * 0.25);
+        int pos = 0; double played = 0;
+        while (played < 140.0 && p.targetState() == MasterItProcessor::TargetState::listening)
+        {
+            AudioBuffer<float> view (prog.getArrayOfWritePointers(), 2, pos, chunk);
+            processAll (p, view); pos += chunk; played += 0.25;
+            p.targetTick();
+        }
+        const bool done = p.targetState() == MasterItProcessor::TargetState::done;
+        mi::LoudnessMeter verify; verify.prepare (sr);
+        AudioBuffer<float> next (2, (int) (sr * 10.0));
+        for (int c = 0; c < 2; ++c) next.copyFrom (c, 0, prog, c, pos, next.getNumSamples());
+        processAll (p, next);
+        meterBuffer (verify, next);
+        const float I = verify.integrated(), tp = verify.truePeakMax();
+        check (done && std::abs (I - t.lufs) <= 0.5f && tp <= t.tpDb + 0.1f,
+               String ("MASTER to ") + t.name + " lands on target",
+               String (I, 2) + " LUFS (target " + String (t.lufs, 0) + "), TP " + String (tp, 2) + " dBTP, "
+               + String (p.targetPass()) + " adjustments, " + String (played, 1) + " s of playback. " + p.targetStatus());
+    }
+}
+
+static void testInfo()
+{
+    const char* ids[] = { PID::in, PID::low, PID::mid, PID::midFreq, PID::high, PID::tape, PID::drive, PID::flavour,
+                          PID::glow, PID::body, PID::glue, PID::calm, PID::lowComp, PID::midComp, PID::highComp,
+                          PID::loud, PID::character, PID::wide, PID::air, PID::out, PID::ceiling, "target" };
+    int ok = 0;
+    for (auto* id : ids)
+        if (auto* e = InfoText::find (id)) ok += (String (e->what).length() > 40 && String (e->tips).length() > 40) ? 1 : 0;
+    check (ok == (int) std::size (ids), "Every knob has an 'i' help entry", String (ok) + "/" + String ((int) std::size (ids)));
+}
+
+static void snapshot (AudioProcessorEditor& ed, const String& path)
+{
+    MessageManager::getInstance()->runDispatchLoopUntil (250);
+    auto img = ed.createComponentSnapshot (ed.getLocalBounds(), true, 1.0f);
+    File f (path); f.deleteFile();
+    FileOutputStream os (f); PNGImageFormat png; png.writeImageToStream (img, os);
+}
+
+static void findInfo (Component* c, const String& id, InfoButton*& out)
+{
+    if (auto* b = dynamic_cast<InfoButton*> (c)) if (b->infoID() == id && b->isVisible() && b->getParentComponent()->isVisible()) out = b;
+    for (auto* ch : c->getChildren()) findInfo (ch, id, out);
+}
+
 static void testEditor (const String& pngPath)
 {
     MasterItProcessor p; p.prepareToPlay (48000, 512);
@@ -290,31 +365,172 @@ static void testEditor (const String& pngPath)
     MessageManager::getInstance()->runDispatchLoopUntil (300);
     auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
     check (img.getWidth() == MainView::W && img.getHeight() == MainView::H, "Editor renders at full design size");
-    if (pngPath.isNotEmpty())
+    auto* mie = dynamic_cast<MasterItEditor*> (ed.get());
+    check (mie != nullptr && mie->view().page() == 0, "Editor opens on the MASTER page");
+    if (pngPath.isNotEmpty() && mie != nullptr)
     {
-        File f (pngPath); f.deleteFile();
-        FileOutputStream os (f); PNGImageFormat png; png.writeImageToStream (img, os);
-        // B view + spectrum tab too
+        snapshot (*ed, pngPath);                                      // MASTER page
+        InfoButton* ib = nullptr; findInfo (ed.get(), PID::glue, ib);
+        check (ib != nullptr, "Glue knob shows an 'i' button");
+        if (ib != nullptr)
+        {
+            ib->triggerClick();
+            MessageManager::getInstance()->runDispatchLoopUntil (300);
+            int boxes = 0;
+            for (auto* ch : mie->view().getChildren()) if (ch->getComponentID() == "infoPopup" && ch->isVisible()) ++boxes;
+            check (boxes == 1 && ib->isPopupOpen(), "Clicking 'i' opens the help bubble", String (boxes) + " bubble(s)");
+            snapshot (*ed, pngPath.replace (".png", "_info.png"));
+            ib->triggerClick(); MessageManager::getInstance()->runDispatchLoopUntil (100);
+            check (! ib->isPopupOpen(), "Clicking 'i' again closes it");
+        }
+        mie->view().setPage (1);                                      // REFERENCE page, A then B
+        mie->view().refStrip().refresh();
+        snapshot (*ed, pngPath.replace (".png", "_ref.png"));
         p.setParam (PID::ab, 1.0f);
-        if (auto* e = dynamic_cast<MasterItEditor*> (ed.get())) e->view().refStrip().refresh();
-        MessageManager::getInstance()->runDispatchLoopUntil (200);
-        auto img2 = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-        File f2 (pngPath.replace (".png", "_B.png")); f2.deleteFile();
-        FileOutputStream os2 (f2); png.writeImageToStream (img2, os2);
+        mie->view().refStrip().refresh();
+        snapshot (*ed, pngPath.replace (".png", "_ref_B.png"));
+        check (mie->view().page() == 1 && (int) p.apvts.state.getProperty ("page") == 1, "Page choice is stored in plugin state");
+        mie->view().setPage (0);
     }
     ed->setSize (960, 615);
     check (ed->getWidth() == 960, "Editor resizes (scaled UI)");
 }
 
+
+// ================================================================ sound-match tools
+// --render in.wav out.wav [id=value ...]   : process a file through Master It (latency removed, 24-bit)
+// --compare a.wav b.wav                    : measure two masters side by side (Master Plan vs Master It)
+static std::unique_ptr<AudioBuffer<float>> readWav (const File& f, double& sr)
+{
+    AudioFormatManager fm; fm.registerBasicFormats();
+    std::unique_ptr<AudioFormatReader> r (fm.createReaderFor (f));
+    if (r == nullptr) { std::printf ("Cannot read %s\n", f.getFullPathName().toRawUTF8()); return {}; }
+    sr = r->sampleRate;
+    auto b = std::make_unique<AudioBuffer<float>> (2, (int) r->lengthInSamples);
+    r->read (b.get(), 0, (int) r->lengthInSamples, 0, true, true);
+    if (r->numChannels == 1) b->copyFrom (1, 0, *b, 0, 0, b->getNumSamples());
+    return b;
+}
+
+static int renderFile (const File& in, const File& out, const StringArray& settings)
+{
+    double sr = 48000; auto src = readWav (in, sr); if (src == nullptr) return 1;
+    MasterItProcessor p; p.prepareToPlay (sr, 512);
+    for (auto& kv : settings)
+    {
+        const auto id = kv.upToFirstOccurrenceOf ("=", false, false), v = kv.fromFirstOccurrenceOf ("=", false, false);
+        if (p.apvts.getParameter (id) == nullptr) { std::printf ("Unknown parameter '%s'\n", id.toRawUTF8()); return 1; }
+        p.setParam (id, v.getFloatValue());
+    }
+    const int lat = p.getLatencySamples(), n = src->getNumSamples();
+    AudioBuffer<float> buf (2, n + lat); buf.clear();
+    for (int c = 0; c < 2; ++c) buf.copyFrom (c, 0, *src, c, 0, n);
+    processAll (p, buf);
+    AudioBuffer<float> trimmed (2, n);
+    for (int c = 0; c < 2; ++c) trimmed.copyFrom (c, 0, buf, c, lat, n);
+    out.deleteFile();
+    WavAudioFormat wav;
+    std::unique_ptr<AudioFormatWriter> w (wav.createWriterFor (new FileOutputStream (out), sr, 2, 24, {}, 0));
+    if (w == nullptr) return 1;
+    w->writeFromAudioSampleBuffer (trimmed, 0, n);
+    std::printf ("Rendered %s (latency %d samples removed)\n", out.getFileName().toRawUTF8(), lat);
+    return 0;
+}
+
+struct Analysis { float I, tp, lra, psr, crest, sideRatio; std::array<float, 10> bands; };
+
+static Analysis analyse (const AudioBuffer<float>& b, double sr)
+{
+    Analysis a {};
+    LoudnessMeter m; m.prepare (sr); meterBuffer (m, b);
+    a.I = m.integrated(); a.tp = m.truePeakMax(); a.lra = m.lra(); a.psr = a.tp - a.I;
+    double sumSq = 0, mid = 0, side = 0; float pk = 0;
+    for (int i = 0; i < b.getNumSamples(); ++i)
+    {
+        const float l = b.getSample (0, i), r = b.getSample (1, i);
+        sumSq += 0.5 * (l * l + r * r); pk = jmax (pk, std::abs (l), std::abs (r));
+        mid += 0.25 * (l + r) * (l + r); side += 0.25 * (l - r) * (l - r);
+    }
+    const double rms = std::sqrt (sumSq / jmax (1, b.getNumSamples()));
+    a.crest = Decibels::gainToDecibels (pk) - (float) Decibels::gainToDecibels (rms);
+    a.sideRatio = (float) (10.0 * std::log10 ((side + 1e-12) / (mid + 1e-12)));
+    // octave bands 31.5 Hz .. 16 kHz, average power (Hann-windowed FFT, order 13)
+    dsp::FFT fft (13); const int N = 1 << 13;
+    std::vector<float> win (N), data (2 * N); std::array<double, 10> acc {}; int frames = 0;
+    for (int i = 0; i < N; ++i) win[(size_t) i] = 0.5f - 0.5f * std::cos (2.0f * MathConstants<float>::pi * i / (N - 1));
+    for (int s = 0; s + N <= b.getNumSamples(); s += N / 2, ++frames)
+    {
+        std::fill (data.begin(), data.end(), 0.0f);
+        for (int i = 0; i < N; ++i) data[(size_t) i] = win[(size_t) i] * 0.5f * (b.getSample (0, s + i) + b.getSample (1, s + i));
+        fft.performFrequencyOnlyForwardTransform (data.data());
+        for (int k = 1; k < N / 2; ++k)
+        {
+            const double f = k * sr / N; const int band = (int) std::floor (std::log2 (f / 31.5 * std::sqrt (2.0)));
+            if (band >= 0 && band < 10) acc[(size_t) band] += (double) data[(size_t) k] * data[(size_t) k];
+        }
+    }
+    for (int i = 0; i < 10; ++i) a.bands[(size_t) i] = (float) (10.0 * std::log10 (acc[(size_t) i] / jmax (1, frames) + 1e-20));
+    return a;
+}
+
+static int compareFiles (const File& fa, const File& fb)
+{
+    double sa = 0, sb = 0; auto a = readWav (fa, sa), b = readWav (fb, sb);
+    if (a == nullptr || b == nullptr) return 1;
+    if (sa != sb) { std::printf ("Sample rates differ (%.0f vs %.0f): bounce both at the same rate.\n", sa, sb); return 1; }
+    // align (bounces can carry plugin latency): search +/-4096 samples on the mono sum
+    const int n = jmin (a->getNumSamples(), b->getNumSamples()), maxLag = 4096, step = 4;
+    int bestLag = 0; double best = -1e30;
+    for (int lag = -maxLag; lag <= maxLag; lag += step)
+    {
+        double s = 0;
+        for (int i = maxLag; i < jmin (n - maxLag, maxLag + (int) sa * 10); i += 8)
+            s += (double) (a->getSample (0, i) + a->getSample (1, i)) * (b->getSample (0, i + lag) + b->getSample (1, i + lag));
+        if (s > best) { best = s; bestLag = lag; }
+    }
+    const auto A = analyse (*a, sa), B = analyse (*b, sb);
+    auto row = [] (const char* name, float x, float y, const char* unit)
+    { std::printf ("%-22s %9.2f %9.2f %+8.2f  %s\n", name, x, y, y - x, unit); };
+    std::printf ("\n%-22s %9s %9s %8s\n", "", "A", "B", "B-A");
+    std::printf ("A = %s\nB = %s\n\n", fa.getFileName().toRawUTF8(), fb.getFileName().toRawUTF8());
+    row ("Integrated loudness", A.I, B.I, "LUFS");
+    row ("True peak", A.tp, B.tp, "dBTP");
+    row ("Loudness range", A.lra, B.lra, "LU");
+    row ("PSR (TP - I)", A.psr, B.psr, "dB");
+    row ("Crest factor", A.crest, B.crest, "dB");
+    row ("Side / Mid (width)", A.sideRatio, B.sideRatio, "dB");
+    std::printf ("\nTonal balance (octave bands, loudness-normalised; B-A shows tone difference)\n");
+    const char* names[] = { "31", "63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k" };
+    float worst = 0;
+    for (int i = 0; i < 10; ++i)
+    {
+        const float d = (B.bands[(size_t) i] - B.I) - (A.bands[(size_t) i] - A.I);
+        worst = jmax (worst, std::abs (d));
+        std::printf ("  %-5s Hz  %+6.2f dB  %s\n", names[i], d, String::repeatedString ("#", jmin (40, roundToInt (std::abs (d) * 4))).toRawUTF8());
+    }
+    std::printf ("\nAlignment lag: %d samples. Largest tonal difference: %.2f dB\n", bestLag, worst);
+    std::printf ("Rule of thumb: loudness within 0.5 LU, PSR within 1 dB and every band within 1 dB = very close match.\n");
+    return 0;
+}
+
 int main (int argc, char** argv)
 {
     ScopedJuceInitialiser_GUI gui;
+    if (argc >= 4 && String (argv[1]) == "--render")
+    {
+        StringArray kv; for (int i = 4; i < argc; ++i) kv.add (argv[i]);
+        return renderFile (File::getCurrentWorkingDirectory().getChildFile (argv[2]), File::getCurrentWorkingDirectory().getChildFile (argv[3]), kv);
+    }
+    if (argc >= 4 && String (argv[1]) == "--compare")
+        return compareFiles (File::getCurrentWorkingDirectory().getChildFile (argv[2]), File::getCurrentWorkingDirectory().getChildFile (argv[3]));
     String png; bool ui = false;
     for (int i = 1; i < argc; ++i) if (String (argv[i]) == "--ui") { ui = true; if (i + 1 < argc) png = argv[i + 1]; }
     testLoudness();
     testChain();
     testProcessor();
     testStateAndSnapshots();
+    testTargets();
+    testInfo();
     if (ui) testEditor (png);
     std::printf ("\n%d passed, %d failed\n", passes, failures);
     return failures == 0 ? 0 : 1;

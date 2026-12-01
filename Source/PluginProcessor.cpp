@@ -15,6 +15,7 @@ MasterItProcessor::MasterItProcessor()
 
 MasterItProcessor::~MasterItProcessor()
 {
+    stopTimer();
     apvts.removeParameterListener (PID::snapshot, this);
     apvts.removeParameterListener (PID::ab, this);
     apvts.removeParameterListener (PID::refSlot, this);
@@ -33,7 +34,7 @@ void MasterItProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     chain.prepare (sr, samplesPerBlock);
     latency = chain.getLatency();
     setLatencySamples (latency);
-    for (auto* m : { &meterIn, &meterA, &meterB, &unityIn, &unityOut }) m->prepare (sr);
+    for (auto* m : { &meterIn, &meterA, &meterB, &unityIn, &unityOut, &meterTarget }) m->prepare (sr);
     refs.prepare (sr);
     dry.setSize (2, samplesPerBlock);
     bufB.setSize (2, samplesPerBlock);
@@ -128,6 +129,12 @@ void MasterItProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     grLimiter = stats.limiterGrDb;
     grComp = stats.compGrDb;
     meterA.process (L, R, n);
+    {   // target meter: reset handshake (generation counter, so the UI never reads a stale window)
+        const int req = tResetReq.load();
+        if (req != tResetDone.load()) { meterTarget.reset(); tSamples = 0; tResetDone = req; }
+        meterTarget.process (L, R, n);
+        if (meterTarget.momentary() > -50.0f) tSamples += n;
+    }
 
     // ---- B stream: reference player (always rendered so both streams are measured)
     std::optional<juce::AudioPlayHead::PositionInfo> pos;
@@ -265,3 +272,83 @@ void MasterItProcessor::setStateInformation (const void* data, int size)
 juce::AudioProcessorEditor* MasterItProcessor::createEditor() { return new MasterItEditor (*this); }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new MasterItProcessor(); }
+
+// ============================================================================ one-button target
+int MasterItProcessor::targetIndex() const
+{
+    return juce::jlimit (0, (int) mi::streamTargets().size() - 1, (int) apvts.state.getProperty ("target", 0));
+}
+
+void MasterItProcessor::setTargetIndex (int index)
+{
+    apvts.state.setProperty ("target", juce::jlimit (0, (int) mi::streamTargets().size() - 1, index), nullptr);
+}
+
+void MasterItProcessor::startTarget (int index)
+{
+    setTargetIndex (index);
+    const auto& t = mi::streamTargets()[(size_t) targetIndex()];
+    // make the output compliant first: ceiling + true-peak detection, nothing that would fight the loop
+    setParam (PID::ceiling, t.tpDb);
+    setParam (PID::truePeak, 1.0f);
+    setParam (PID::unity, 0.0f);
+    setParam (PID::bypass, 0.0f);
+    setParam (PID::onLoud, 1.0f);
+    setParam (PID::onOut, 1.0f);
+    tPass = 0;
+    tState = TargetState::listening;
+    tStatus = "Play the loudest part (the drop) and keep it playing...";
+    requestTargetReset();
+    startTimer (250);
+}
+
+void MasterItProcessor::stopTarget()
+{
+    stopTimer();
+    if (tState == TargetState::listening) { tState = TargetState::idle; tStatus = "Stopped"; }
+}
+
+void MasterItProcessor::targetTick()
+{
+    if (tState != TargetState::listening) { stopTimer(); return; }
+    if (tResetDone.load() != tResetReq.load()) return;           // audio thread has not reset yet
+
+    const auto& t = mi::streamTargets()[(size_t) targetIndex()];
+    const double secs = (double) tSamples.load() / sr;
+    const double need = tPass == 0 ? 6.0 : 4.0;                  // seconds of programme per pass
+    if (secs < need || ! meterTarget.hasIntegrated())
+    {
+        tStatus = (tPass == 0 ? "Measuring " : "Pass " + juce::String (tPass + 1) + ": measuring ")
+                + juce::String (juce::jmin (secs, need), 0) + " / " + juce::String (need, 0) + " s (keep playing)";
+        return;
+    }
+
+    const float I = meterTarget.integrated(), delta = t.lufs - I;
+    const auto result = juce::String (I, 1) + " LUFS, TP " + juce::String (meterTarget.truePeakMax(), 1) + " dBTP";
+    if (std::abs (delta) <= 0.3f)
+    {
+        tState = TargetState::done; tStatus = "On target: " + result; stopTimer(); return;
+    }
+    if (tPass >= 10)
+    {
+        tState = TargetState::done; tStatus = "Close: " + result + " (track varies; loop one section)"; stopTimer(); return;
+    }
+
+    // LOUD (0..14 dB into the limiter) and OUTPUT (-12..0 dB after it) form one "push" control.
+    const float loudDb = getParam (PID::loud) * 0.14f, outDb = getParam (PID::out);
+    const float push = loudDb + outDb;
+    // going up, the limiter eats part of each dB, so step a little further; going down is ~1:1
+    const float next = juce::jlimit (-12.0f, 14.0f, push + (delta > 0 ? 1.2f * delta : delta));
+    if (std::abs (next - push) < 0.05f)
+    {
+        tState = TargetState::limit;
+        tStatus = delta > 0 ? "Max LOUD reached at " + result + ". Add GLUE, DRIVE or INPUT, or choose a quieter target."
+                            : "Output already at minimum (" + result + "). Lower INPUT.";
+        stopTimer(); return;
+    }
+    setParam (PID::loud, juce::jmax (0.0f, next) / 0.14f);
+    setParam (PID::out, juce::jmin (0.0f, next));
+    ++tPass;
+    tStatus = "Pass " + juce::String (tPass + 1) + ": adjusted by " + juce::String (next - push, 1) + " dB, re-measuring...";
+    requestTargetReset();
+}
