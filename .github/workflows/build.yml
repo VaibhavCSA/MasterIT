@@ -16,7 +16,7 @@ jobs:
             name: Windows
             pluginval_zip: pluginval_Windows.zip
             pluginval_bin: ./pluginval.exe
-          - os: macos-14
+          - os: macos-latest
             name: macOS
             pluginval_zip: pluginval_macOS.zip
             pluginval_bin: ./pluginval.app/Contents/MacOS/pluginval
@@ -38,7 +38,7 @@ jobs:
           if [ "$RUNNER_OS" == "macOS" ]; then
             cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
           else
-            cmake -B build -G "Visual Studio 17 2022" -A x64
+           cmake -B build -A x64
           fi
 
       - name: Build
