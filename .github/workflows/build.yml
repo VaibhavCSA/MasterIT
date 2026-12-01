@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
+          - os: windows-2022
             name: Windows
             pluginval_zip: pluginval_Windows.zip
             pluginval_bin: ./pluginval.exe
